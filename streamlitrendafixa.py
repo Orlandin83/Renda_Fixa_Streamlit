@@ -123,7 +123,6 @@ def aplicar_taxa_ipca_plus(
     taxa_ipca_dia = (1 + inflacao_impl / 100) ** (1 / 252) - 1
 
     fator_bruto = (1 + taxa_real_dia) ** prazo_uteis * (1 + taxa_ipca_dia) ** prazo_uteis
-    percentual_cdi = ((fator_bruto - 1) / retorno_di * 100) if abs(retorno_di) > 1e-12 else None
     valor_bruto = principal * fator_bruto
     lucro_bruto = valor_bruto - principal
     resultado_bruto = round((valor_bruto / principal - 1) * 100, 2)
@@ -140,7 +139,6 @@ def aplicar_taxa_ipca_plus(
             "fator_liquido": fator_bruto,
             "aliquota_ir": 0.0,
             "resultado_di": retorno_di * 100,
-            "percentual_cdi_bruto": percentual_cdi,
             "taxa_plot": round(taxa_aa, 2),
             "lucro_bruto": lucro_bruto / principal,
             "lucro_liquido": lucro_bruto / principal,
@@ -165,7 +163,6 @@ def aplicar_taxa_ipca_plus(
         "fator_liquido": fator_liquido,
         "aliquota_ir": aliquota_ir,
         "resultado_di": retorno_di * 100,
-        "percentual_cdi_bruto": percentual_cdi,
         "taxa_plot": round(taxa_aa, 2),
         "lucro_bruto": lucro_bruto / principal,
         "lucro_liquido": lucro_liquido / principal,
@@ -195,8 +192,8 @@ def calcular_titulo(
         return fator_bruto_local, taxa_ano_local, resultado_bruto_local
 
     if modalidade == 1:
-        percentual_cdi = taxa_input / 100 if taxa_input > 1 else taxa_input
-        taxa_contratada_dia = ((1 + taxa_di_dia) ** percentual_cdi) - 1
+        percentual_cdi = taxa_input / 100
+        taxa_contratada_dia = taxa_di_dia * percentual_cdi
         fator_bruto, taxa_contratada_ano, resultado_bruto = fluxo_sem_ir(taxa_contratada_dia)
     elif modalidade == 2:
         spread_dia = ((1 + taxa_input / 100) ** (1 / 252) - 1)
@@ -262,14 +259,60 @@ def calcular_titulo(
     return arredondar_resultado(res)
 
 
-def exibir_percentual_cdi(resultado):
-    percentual = resultado["percentual_cdi_bruto"]
-    st.metric("% do CDI projetado (bruto)", "N/D" if percentual is None else f"{percentual:.2f}%")
-    st.caption(
-        "Retorno bruto acumulado do título dividido pelo retorno bruto do CDI projetado "
-        "no mesmo prazo. Referência estimada pela curva prefixada ANBIMA."
-        if percentual is not None else "Comparação indisponível: retorno projetado do CDI igual a zero."
+def exibir_retornos(resultado, em_colunas=False):
+    campos = [
+        ("Retorno Bruto", "resultado_bruto", "a.p."),
+        ("Retorno Líquido", "resultado_liquido", "a.p."),
+        ("Retorno Bruto Anualizado", "taxa_anual_bruta", "a.a."),
+        ("Retorno Líquido Anualizado", "taxa_ano_liquida", "a.a."),
+    ]
+    for inicio in (0, 2):
+        destinos = st.columns(2) if em_colunas else [st, st]
+        for destino, (rotulo, chave, unidade) in zip(destinos, campos[inicio:inicio + 2]):
+            destino.metric(rotulo, f"{resultado[chave]:.2f}% {unidade}")
+
+
+def calcular_percentuais_di(resultado, prazo_uteis, taxa_di_anual):
+    if abs(taxa_di_anual) <= 1e-12:
+        return None, None
+    taxa_di_dia = taxa_anual_para_diaria(taxa_di_anual)
+    return tuple(
+        (resultado[chave] ** (1 / prazo_uteis) - 1) / taxa_di_dia * 100
+        for chave in ("fator_bruto", "fator_liquido")
     )
+
+
+def exibir_percentuais_di(resultado, prazo_uteis, taxa_di_anual):
+    percentuais = calcular_percentuais_di(resultado, prazo_uteis, taxa_di_anual)
+    for rotulo, percentual in zip(("% do DI (bruto)", "% do DI (líquido)"), percentuais):
+        st.metric(rotulo, "N/D" if percentual is None else f"{percentual:.2f}%")
+    st.caption(
+        "Taxas diárias equivalentes dos retornos bruto e líquido divididas pelo DI diário "
+        "estimado pela curva prefixada ANBIMA para o prazo do título. "
+        "O indicador líquido considera o IR do prazo total; o DI de referência é bruto."
+        if percentuais[0] is not None else "Comparação indisponível: DI anual estimado igual a zero."
+    )
+
+
+
+def editar_nome_titulo(numero):
+    chave = f"nome_titulo_{numero}"
+    chave_input = f"editar_{chave}"
+    padrao = f"Título {numero}"
+    st.session_state.setdefault(chave, padrao)
+
+    def salvar_nome():
+        st.session_state[chave] = st.session_state[chave_input].strip() or padrao
+
+    nome = st.session_state[chave]
+    titulo, editar = st.columns([5, 1], vertical_alignment="center")
+    titulo.subheader(nome, anchor=False)
+    with editar.popover("", icon=":material/edit:", help=f"Editar nome do título {numero}"):
+        st.text_input(
+            "Nome do título", value=nome, max_chars=80,
+            key=chave_input, on_change=salvar_nome,
+        )
+    return nome
 
 
 with st.sidebar:
@@ -282,7 +325,7 @@ with st.sidebar:
         key="modo_analise",
     )
 
-    st.markdown("### Título 1")
+    nome_titulo_1 = editar_nome_titulo(1)
     tipo_titulo_1 = st.selectbox(
         "Regime do título 1:",
         options=["Isento", "Tributado"],
@@ -321,7 +364,11 @@ with st.sidebar:
         )
     else:
         taxa_1 = st.number_input(
-            "Taxa negociada do título 1 (ex: 104, 1.5 ou 11):",
+            {
+                1: "Percentual do CDI do título 1 (ex.: 90,5 para 90,5% do CDI):",
+                2: "Taxa adicional ao CDI do título 1 (% a.a.):",
+                3: "Taxa prefixada do título 1 (% a.a.):",
+            }[modalidade_1],
             min_value=0.0,
             value=104.0,
             step=0.1,
@@ -330,7 +377,7 @@ with st.sidebar:
 
     if modo_analise == "Comparar dois títulos":
         st.markdown("---")
-        st.markdown("### Título 2")
+        nome_titulo_2 = editar_nome_titulo(2)
         tipo_titulo_2 = st.selectbox(
             "Regime do título 2:",
             options=["Isento", "Tributado"],
@@ -369,7 +416,11 @@ with st.sidebar:
             )
         else:
             taxa_2 = st.number_input(
-                "Taxa negociada do título 2 (ex: 104, 1.5 ou 11):",
+                {
+                    1: "Percentual do CDI do título 2 (ex.: 90,5 para 90,5% do CDI):",
+                    2: "Taxa adicional ao CDI do título 2 (% a.a.):",
+                    3: "Taxa prefixada do título 2 (% a.a.):",
+                }[modalidade_2],
                 min_value=0.0,
                 value=104.0,
                 step=0.1,
@@ -497,26 +548,22 @@ if simular:
 
             if modo_analise == "Um título":
                 st.markdown("### Resultado da Aplicação")
+                st.subheader(nome_titulo_1, anchor=False)
+                st.caption(f"Modalidade: {escolha_1}")
                 c1, c2, c3 = st.columns(3)
                 c1.metric("Dias corridos considerados", f"{resultado_1['dias_corridos']} dias")
                 c2.metric("Alíquota de IR", f"{resultado_1['aliquota_ir'] * 100:.1f}%")
                 c3.metric("Rendimento DI", f"{resultado_1['resultado_di']:.2f}%")
 
-                c4, c5, c6 = st.columns(3)
-                c4.metric("Retorno Bruto", f"{resultado_1['resultado_bruto']:.2f}%")
+                exibir_retornos(resultado_1, em_colunas=True)
+                exibir_percentuais_di(resultado_1, prazo_1_sel, taxa_di_1)
                 if tipo_titulo_1 == "Tributado":
-                    c5.metric("Retorno Líquido", f"{resultado_1['resultado_liquido']:.2f}%")
-                    c6.metric("Taxa líquida a.a.", f"{resultado_1['taxa_ano_liquida']:.2f}% a.a.")
                     st.info(
                         f"💡 **Título tributado:** IR regressivo aplicado em {resultado_1['aliquota_ir'] * 100:.1f}% sobre o lucro. "
                         f"Dias corridos considerados: {resultado_1['dias_corridos']}."
                     )
-                else:
-                    c5.metric("Retorno Final", f"{resultado_1['resultado_liquido']:.2f}%")
-                    c6.metric("Taxa estimada a.a.", f"{resultado_1['taxa_anual_bruta']:.2f}% a.a.")
 
                 if modalidade_1 == 4:
-                    exibir_percentual_cdi(resultado_1)
                     st.info(
                         f"💡 **IPCA+**: a simulação usa a inflação implícita da ANBIMA no vértice selecionado "
                         f"({inflacao_impl_1:.2f}% a.a.) composta com a taxa real contratada pelo usuário ({taxa_1:.2f}% a.a.)."
@@ -526,41 +573,37 @@ if simular:
                 comp1, comp2 = st.columns(2)
 
                 with comp1:
-                    st.subheader("Título 1")
+                    st.subheader(nome_titulo_1, anchor=False)
+                    st.metric("Modalidade", escolha_1)
                     st.metric("Regime", tipo_titulo_1)
                     st.metric("Prazo", f"{prazo_1_sel} dias úteis")
                     st.metric("Dias corridos considerados", f"{resultado_1['dias_corridos']} dias")
                     st.metric("Alíquota de IR", f"{resultado_1['aliquota_ir'] * 100:.1f}%")
                     st.metric("DI Estimado", f"{taxa_di_1:.2f}% a.a.")
-                    st.metric("Retorno Bruto", f"{resultado_1['resultado_bruto']:.2f}%")
+                    exibir_retornos(resultado_1)
+                    exibir_percentuais_di(resultado_1, prazo_1_sel, taxa_di_1)
                     if tipo_titulo_1 == "Tributado":
-                        st.metric("Retorno Líquido", f"{resultado_1['resultado_liquido']:.2f}%")
                         st.caption(f"IR aplicado sobre o lucro: {resultado_1['aliquota_ir'] * 100:.1f}%")
-                    else:
-                        st.metric("Retorno Final", f"{resultado_1['resultado_liquido']:.2f}%")
 
                     if modalidade_1 == 4:
-                        exibir_percentual_cdi(resultado_1)
                         st.caption(
                             f"IPCA implícito ANBIMA: {inflacao_impl_1:.2f}% a.a. | Taxa real contratada: {taxa_1:.2f}% a.a."
                         )
 
                 with comp2:
-                    st.subheader("Título 2")
+                    st.subheader(nome_titulo_2, anchor=False)
+                    st.metric("Modalidade", escolha_2)
                     st.metric("Regime", tipo_titulo_2)
                     st.metric("Prazo", f"{prazo_2_sel} dias úteis")
                     st.metric("Dias corridos considerados", f"{resultado_2['dias_corridos']} dias")
                     st.metric("Alíquota de IR", f"{resultado_2['aliquota_ir'] * 100:.1f}%")
                     st.metric("DI Estimado", f"{taxa_di_2:.2f}% a.a.")
-                    st.metric("Retorno Bruto", f"{resultado_2['resultado_bruto']:.2f}%")
+                    exibir_retornos(resultado_2)
+                    exibir_percentuais_di(resultado_2, prazo_2_sel, taxa_di_2)
                     if tipo_titulo_2 == "Tributado":
-                        st.metric("Retorno Líquido", f"{resultado_2['resultado_liquido']:.2f}%")
                         st.caption(f"IR aplicado sobre o lucro: {resultado_2['aliquota_ir'] * 100:.1f}%")
-                    else:
-                        st.metric("Retorno Final", f"{resultado_2['resultado_liquido']:.2f}%")
 
                     if modalidade_2 == 4:
-                        exibir_percentual_cdi(resultado_2)
                         st.caption(
                             f"IPCA implícito ANBIMA: {inflacao_impl_2:.2f}% a.a. | Taxa real contratada: {taxa_2:.2f}% a.a."
                         )
@@ -589,7 +632,7 @@ if simular:
                 y=[resultado_1["taxa_plot"]],
                 mode="markers",
                 marker=dict(color="red", size=10, symbol="circle"),
-                name="Título 1",
+                name=nome_titulo_1,
             )
 
             if modo_analise == "Comparar dois títulos":
@@ -605,7 +648,7 @@ if simular:
                     y=[resultado_2["taxa_plot"]],
                     mode="markers",
                     marker=dict(color="green", size=10, symbol="circle"),
-                    name="Título 2",
+                    name=nome_titulo_2,
                 )
 
             st.plotly_chart(fig, use_container_width=True)

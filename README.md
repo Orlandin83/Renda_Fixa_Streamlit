@@ -54,16 +54,24 @@ uv export --locked --no-dev --no-emit-project --no-hashes --output-file requirem
 uv run --locked python -m unittest discover -s tests
 ```
 
-Inclua os arquivos de dependências alterados no mesmo commit. O Dev Container
-também instala e executa o app com uv.
+Inclua os arquivos de dependências alterados no mesmo commit.
 
-## IPCA+ e CDI projetado
+## Retornos e comparação com o DI
 
-O indicador `% do CDI projetado (bruto)` divide o retorno bruto acumulado do
-IPCA+ pelo retorno bruto do referencial no mesmo prazo, multiplicando por 100.
-O referencial é estimado pela curva prefixada ANBIMA. Não representa uma taxa
-contratada de remuneração diária em % do CDI. Quando o referencial é zero,
-o indicador apresenta N/D. O IR não entra nessa comparação bruta.
+Os resultados exibem Retorno Bruto e Retorno Líquido em % a.p. (ao período),
+e os respectivos retornos anualizados em % a.a., na base de 252 dias úteis.
+O retorno líquido considera o IR do prazo total antes da anualização.
+Para títulos isentos, os retornos bruto e líquido são iguais.
+
+Os indicadores `% do DI (bruto)` e `% do DI (líquido)` dividem as taxas diárias
+equivalentes dos retornos pelo DI diário estimado, multiplicando por 100.
+A referência, sempre bruta, é estimada pela curva prefixada ANBIMA.
+Na modalidade % do CDI, a taxa diária do título é o percentual contratado
+multiplicado pela taxa diária do DI. Assim, 90,5% do CDI resulta em 90,50%
+no indicador bruto. O líquido considera o IR do prazo total antes de converter
+o retorno em taxa diária equivalente. Os retornos anualizados são exibidos separadamente.
+Quando o DI é zero, ambos os indicadores apresentam N/D. Esses resultados
+aparecem em todas as modalidades, na análise individual e na comparação de títulos.
 
 ## Curvas de juros
 
